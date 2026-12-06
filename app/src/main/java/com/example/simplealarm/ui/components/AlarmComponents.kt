@@ -1358,14 +1358,21 @@ private fun NumberWheelColumn(
     val palette = LocalChronoPalette.current
     val view = LocalView.current
     val items = remember(range) { range.toList() }
+    val count = items.size
+    val totalItems = remember(count) { AlarmCalculator.circularWheelTotalItems(count) }
     val itemHeight = 48.dp
-    val initialIndex = (selected - range.first).coerceIn(0, items.lastIndex)
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+    val initialVirtualIndex = remember(range) {
+        val offset = (selected - range.first).coerceIn(0, items.lastIndex)
+        AlarmCalculator.circularWheelInitialIndex(count, offset)
+    }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialVirtualIndex)
     val flingBehavior = rememberSnapFlingBehavior(
         lazyListState = listState,
         snapPosition = SnapPosition.Center
     )
     val scope = rememberCoroutineScope()
+    val latestSelected by rememberUpdatedState(selected)
+    val latestOnSelectedChange by rememberUpdatedState(onSelectedChange)
 
     val centeredIndex by remember {
         derivedStateOf {
@@ -1379,10 +1386,11 @@ private fun NumberWheelColumn(
     }
 
     LaunchedEffect(centeredIndex) {
-        val next = items.getOrNull(centeredIndex) ?: return@LaunchedEffect
-        if (next != selected) {
+        val valueIndex = AlarmCalculator.circularWheelValueIndex(centeredIndex, count)
+        val next = items.getOrNull(valueIndex) ?: return@LaunchedEffect
+        if (next != latestSelected) {
             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            onSelectedChange(next)
+            latestOnSelectedChange(next)
         }
     }
 
@@ -1393,8 +1401,8 @@ private fun NumberWheelColumn(
         modifier = modifier.height(192.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        items(items.size) { idx ->
-            val value = items[idx]
+        items(totalItems) { idx ->
+            val value = items[AlarmCalculator.circularWheelValueIndex(idx, count)]
             val distance = abs(idx - centeredIndex)
             val targetAlpha = when (distance) {
                 0 -> 1f
