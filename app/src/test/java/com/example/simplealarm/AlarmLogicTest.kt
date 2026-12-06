@@ -196,4 +196,44 @@ class AlarmLogicTest {
         assertEquals(AlarmLimits.MAX_REPETITIONS, codes.toSet().size)
         assertTrue(codes.all { it > 0 })
     }
+
+    @Test
+    fun defaultStartTime_addsFiveMinutesWithRollover() {
+        val afternoon = utcMillis(2026, Calendar.DECEMBER, 6, 17, 44, 35)
+        assertEquals(17 to 49, AlarmCalculator.defaultStartTime(afternoon, 5, utc))
+
+        val hourEdge = utcMillis(2026, Calendar.DECEMBER, 6, 17, 58, 10)
+        assertEquals(18 to 3, AlarmCalculator.defaultStartTime(hourEdge, 5, utc))
+
+        val midnightEdge = utcMillis(2026, Calendar.DECEMBER, 6, 23, 57, 59)
+        assertEquals(0 to 2, AlarmCalculator.defaultStartTime(midnightEdge, 5, utc))
+
+        val yearEdge = utcMillis(2026, Calendar.DECEMBER, 31, 23, 58, 0)
+        assertEquals(0 to 3, AlarmCalculator.defaultStartTime(yearEdge, 5, utc))
+    }
+
+    @Test
+    fun circularWheelMath_wrapsZeroToFiftyNineAndTwentyThreeCleanly() {
+        val minuteStartAtZero = AlarmCalculator.circularWheelInitialIndex(60, 0)
+        assertTrue(minuteStartAtZero > 1000)
+        assertEquals(0, AlarmCalculator.circularWheelValueIndex(minuteStartAtZero, 60))
+        assertEquals(59, AlarmCalculator.circularWheelValueIndex(minuteStartAtZero - 1, 60))
+        assertEquals(58, AlarmCalculator.circularWheelValueIndex(minuteStartAtZero - 2, 60))
+        assertEquals(1, AlarmCalculator.circularWheelValueIndex(minuteStartAtZero + 1, 60))
+        assertEquals(0, AlarmCalculator.circularWheelValueIndex(minuteStartAtZero + 60, 60))
+
+        val hourStartAtZero = AlarmCalculator.circularWheelInitialIndex(24, 0)
+        assertEquals(0, AlarmCalculator.circularWheelValueIndex(hourStartAtZero, 24))
+        assertEquals(23, AlarmCalculator.circularWheelValueIndex(hourStartAtZero - 1, 24))
+        assertEquals(1, AlarmCalculator.circularWheelValueIndex(hourStartAtZero + 1, 24))
+        assertEquals(0, AlarmCalculator.circularWheelValueIndex(hourStartAtZero + 24, 24))
+    }
+
+    @Test
+    fun soundConfig_defaultsToMaxVolumeBoostAndSystemDefault() {
+        val defaults = AlarmSoundConfig()
+        assertEquals(AlarmSoundSource.SYSTEM_DEFAULT, defaults.source)
+        assertTrue(defaults.maxVolumeBoost)
+        assertTrue(defaults.displayName.isNotBlank())
+    }
 }
