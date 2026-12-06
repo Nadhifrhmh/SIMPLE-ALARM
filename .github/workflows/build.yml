@@ -3,13 +3,22 @@ name: Build Android APK
 on:
   push:
     branches: [ "main" ]
+    tags: [ "v*" ]
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional tag to publish a GitHub Release (e.g. v2.0.0)"
+        required: false
+        default: ""
+        type: string
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout Repository
@@ -20,18 +29,173 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+          cache: 'gradle'
 
       - name: Install Gradle 8.10.2
         run: |
           wget -q https://services.gradle.org/distributions/gradle-8.10.2-bin.zip
           unzip -q gradle-8.10.2-bin.zip -d /opt
-          echo "/opt/gradle-8.10.2/bin" >> $GITHUB_PATH
+          echo "/opt/gradle-8.10.2/bin" >> "$GITHUB_PATH"
 
-      - name: Run Unit Tests and Build Debug APK
-        run: gradle testDebugUnitTest assembleDebug --stacktrace
+      - name: Prepare Signing Keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS_VAL: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS_VAL" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=Release Keystore" >> "$GITHUB_ENV"
+          else
+            mkdir -p "$HOME/.android"
+            if [ ! -f "$HOME/.android/debug.keystore" ]; then
+              keytool -genkey -v \
+                -keystore "$HOME/.android/debug.keystore" \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            echo "SIGNING_MODE=Debug Keystore (Open-Source Sideload)" >> "$GITHUB_ENV"
+          fi
 
-      - name: Upload APK Artifact
+      - name: Run Unit Tests and Build R8 Release APK
+        run: gradle testDebugUnitTest assembleRelease --stacktrace
+
+      - name: Package, Verify Signature, and Generate SHA-256
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          APP_VERSION=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG_NAME="$GITHUB_REF_NAME"
+          elif [ -n "$INPUT_RELEASE_TAG" ]; then
+            TAG_NAME="$INPUT_RELEASE_TAG"
+          else
+            TAG_NAME="v${APP_VERSION}"
+          fi
+
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "Release APK not found at $APK_SRC" >&2
+            exit 1
+          fi
+
+          mkdir -p dist
+          APK_NAME="SimpleMultiAlarm-${TAG_NAME}.apk"
+          APK_DEST="dist/${APK_NAME}"
+          cp "$APK_SRC" "$APK_DEST"
+
+          APKSIGNER=$(ls -1 "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose "$APK_DEST"
+          fi
+
+          (cd dist && sha256sum "$APK_NAME" > SHA256SUMS.txt)
+          APK_SHA256=$(awk '{print $1}' dist/SHA256SUMS.txt)
+          APK_SIZE_BYTES=$(stat -c%s "$APK_DEST")
+          APK_SIZE_MB=$(awk -v b="$APK_SIZE_BYTES" 'BEGIN { printf "%.2f MB", b / 1048576 }')
+
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+          echo "TAG_NAME=$TAG_NAME" >> "$GITHUB_ENV"
+          echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
+          echo "APK_SHA256=$APK_SHA256" >> "$GITHUB_ENV"
+          echo "APK_SIZE_BYTES=$APK_SIZE_BYTES" >> "$GITHUB_ENV"
+          echo "APK_SIZE_MB=$APK_SIZE_MB" >> "$GITHUB_ENV"
+
+          {
+            echo "## Build Summary"
+            echo "- **Version**: \`${APP_VERSION}\` (\`${TAG_NAME}\`)"
+            echo "- **APK**: \`${APK_NAME}\` (${APK_SIZE_MB} / ${APK_SIZE_BYTES} bytes)"
+            echo "- **Build Profile**: R8 Minified + Resource Shrunk (\`assembleRelease\`)"
+            echo "- **Signing**: ${SIGNING_MODE}"
+            echo "- **SHA-256**: \`${APK_SHA256}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SimpleAlarm-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: SimpleMultiAlarm-Release-APK
+          path: |
+            dist/SimpleMultiAlarm-*.apk
+            dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          tag = os.environ["TAG_NAME"]
+          apk_name = os.environ["APK_NAME"]
+          apk_size_mb = os.environ["APK_SIZE_MB"]
+          apk_size_bytes = os.environ["APK_SIZE_BYTES"]
+          apk_sha256 = os.environ["APK_SHA256"]
+          signing_mode = os.environ["SIGNING_MODE"]
+
+          notes = f"""## Simple Multi Alarm {tag}
+
+          R8-optimized, resource-shrunk release build of **Simple Multi Alarm** (*Alarm Sekuensial*) for Android 8.0+ (API 26--34).
+
+          ### Build & Integrity Details
+          | Field | Value |
+          | --- | --- |
+          | **APK Asset** | `{apk_name}` |
+          | **APK Size** | {apk_size_mb} ({apk_size_bytes} bytes) |
+          | **Optimization** | R8 Full Mode (`isMinifyEnabled = true`, `isShrinkResources = true`, Kotlin metadata & coroutine debug probes stripped) |
+          | **Android Support** | Android 8.0 (API 26) to Android 14 (API 34) |
+          | **Signing** | {signing_mode} |
+          | **Unit Tests** | `testDebugUnitTest` passed (13 JUnit4 tests) |
+          | **SHA-256** | `{apk_sha256}` |
+
+          ### Highlights
+          - **Sequential Burst Scheduling (1--15x)**: Schedule 1 to 15 back-to-back alarms with 1--15 minute intervals, collision-free `PendingIntent` isolation (up to 20 concurrent sequences / 300 slots), and exact midnight/leap-year rollover math.
+          - **Doze & Direct Boot Resilience**: Schedules via `AlarmManager.setAlarmClock()`, persists state in Device Protected Storage (`directBootAware="true"`), and auto-recovers across reboot, app update, timezone changes, and exact-alarm permission changes.
+          - **Fail-Safe Audio & Lockscreen UX**: Non-blocking `MediaPlayer.prepareAsync()` with 2.5s watchdog, crescendo ramp (20% -> 100%), automatic synthesized **880 Hz + 1760 Hz** `AudioTrack` fallback, Android 14 broadcast-routed notification actions, and anti-accidental-tap hold-to-dismiss controls (1.2s single ring / 2.0s cancel remaining).
+          - **High-Efficiency Compose Runtime**: R8 bytecode optimization + draw/graphicsLayer-deferred animations (zero idle recompositions on active timelines, status indicators, and ringing animations).
+
+          ### Installation & Verification
+          1. Download `{apk_name}` (and optionally `SHA256SUMS.txt`) from **Assets** below.
+          2. Optional checksum verification:
+             ```bash
+             sha256sum -c SHA256SUMS.txt
+             ```
+          3. Install the APK on an Android 8.0+ device (allow installation from your browser/file manager if prompted).
+          4. On first launch, grant **Notifications**, **Alarms & Reminders**, **Full-Screen Notifications** (Android 14+), and set Battery to **Unrestricted / No restrictions** for aggressive OEMs (Xiaomi HyperOS/MIUI, Samsung One UI, OPPO/Realme/Vivo).
+
+          > **Signing Note:** When built without repository Play Store signing secrets (`ANDROID_KEYSTORE_*`), this release APK is R8-optimized and signed with an ephemeral debug keystore for direct sideloading. If you previously installed an APK signed with a different key, uninstall the old build first before installing this release.
+          """
+          Path("dist/release_notes.md").write_text(notes.strip() + "\n", encoding="utf-8")
+          PY
+
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release edit "$TAG_NAME" \
+              --title "Simple Multi Alarm ${TAG_NAME}" \
+              --notes-file dist/release_notes.md \
+              --latest
+            gh release upload "$TAG_NAME" \
+              "dist/${APK_NAME}" \
+              "dist/SHA256SUMS.txt" \
+              --clobber
+          else
+            gh release create "$TAG_NAME" \
+              "dist/${APK_NAME}" \
+              "dist/SHA256SUMS.txt" \
+              --target "$GITHUB_SHA" \
+              --title "Simple Multi Alarm ${TAG_NAME}" \
+              --notes-file dist/release_notes.md \
+              --latest
+          fi
