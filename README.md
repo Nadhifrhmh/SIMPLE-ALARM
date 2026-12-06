@@ -30,18 +30,20 @@ Set one start time, choose **1 to 15 sequential alarms** with a **1 to 15 minute
   - `SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED`
 - **CPU wake handoff**: `AlarmWakeLock` acquires a bounded partial wake lock (`AlarmReceiver` -> `AlarmService`) and releases cleanly on foreground promotion or teardown.
 
-### 3. Fail-Safe Audio, Haptics & Lockscreen Dismissal
-- **Non-blocking audio pipeline**: `AlarmService` runs as a `mediaPlayback` foreground service using `MediaPlayer.prepareAsync()` with a generation guard and a **2.5s watchdog** across system `TYPE_ALARM` -> `TYPE_RINGTONE` -> `TYPE_NOTIFICATION` URIs.
-- **Synthesized PCM fallback**: If every system ringtone URI is unavailable or fails to prepare, `AlarmService` automatically synthesizes a triple-pulse **880 Hz + 1760 Hz** alarm tone (`22,050 Hz` 16-bit mono `AudioTrack.MODE_STREAM`) so the alarm never rings silently.
-- **Crescendo & auto-stop**: Linear 12-step volume ramp (`20%` -> `100%` over 6s), repeating waveform vibration (`0 / 650 / 250 / 650 / 500 ms`), transient exclusive `USAGE_ALARM` audio focus, and a **180s auto-stop safety limit** per ring.
+### 3. Custom Music, Max Loudness Boost & Lockscreen Dismissal
+- **Custom music & system tone picker**: Choose any local audio file (MP3, M4A, OGG, WAV, FLAC via Android's Storage Access Framework -- zero storage permission prompt needed) or any system alarm/ringtone. Local tracks up to 25 MB are cached into Direct-Boot-safe Device Protected Storage so custom music survives reboots and revoked URI grants, with an instant live preview button (`Uji Suara`).
+- **Maximum loudness engine (+12 dB)**: Default-on max volume mode drives `STREAM_ALARM` to hardware maximum (automatically restored on stop), starts `MediaPlayer` at instant 100% gain, and attaches Android's native `LoudnessEnhancer` (`+1200 mB` / `+12 dB`) with automatic compression. Users can toggle back to gradual 6s crescendo (`20%` -> `100%`) at any time.
+- **Non-blocking audio fail-safe**: `AlarmService` runs as a `mediaPlayback` foreground service using `MediaPlayer.prepareAsync()` with a generation guard and a **2.5s watchdog** across local audio -> custom URI -> system `TYPE_ALARM` / `TYPE_RINGTONE` / `TYPE_NOTIFICATION` -> synthesized high-output **880 Hz + 1760 Hz** `AudioTrack` fallback, plus repeating vibration (`0 / 650 / 250 / 650 / 500 ms`) and a **180s auto-stop safety limit**.
 - **Android 14-compliant notification actions**: Notification buttons (`Matikan Dering`, `Matikan Semua`) route through `PendingIntent.getBroadcast()` -> `AlarmReceiver` -> `AlarmScheduler.stopActiveRing()` to avoid `BackgroundServiceStartNotAllowedException`.
 - **Anti-accidental-tap lockscreen UI**: `AlarmRingingActivity` renders in always-dark obsidian (`showWhenLocked` + `turnScreenOn`, without forcing the system PIN/pattern prompt over the alarm), blocks the system back gesture while ringing, and requires:
   - **1.2s hold** on the center ring (`MATIKAN`) to stop the current ring
   - **2.0s hold** on the bottom escape bar (`MATIKAN SEMUA SISA`) to cancel the rest of the sequence
 
 ### 4. Tactile Chronometer Interface
+- **Smart launch time**: Opens automatically pre-set to **current device time + 5 minutes** (with clean hour/midnight rollover) so quick alarms require minimal scrolling.
+- **Infinite circular time wheels**: Both hour (`00..23`) and minute (`00..59`) snap-wheels wrap seamlessly in both directions (`00 <-> 59` and `00 <-> 23`) with zero dead-ends.
 - **Adaptive Material 3 palette**: Light warm-paper and dark obsidian themes (`ChronoPalette`) with crisp contrast, tabular numeric typography, and matching system/splash themes (`values/themes.xml` and `values-night/themes.xml`).
-- **Precision controls**: Dual vertical snap-wheel time picker (`SnapPosition.Center`), horizontal Vernier repetition selector with tappable `01 / 05 / 10 / 15` milestones, live burst timeline preview, and minute-aligned countdown updates (avoiding wasteful 1-second recomposition loops).
+- **Precision controls**: Horizontal Vernier repetition selector with tappable `01 / 05 / 10 / 15` milestones, live burst timeline preview, and minute-aligned countdown updates (avoiding wasteful 1-second recomposition loops).
 - **Live runtime awareness**: Displays an instant `"ALARM SEDANG BERBUNYI"` jump banner on `MainActivity` whenever a ring is active, plus a built-in permission health card for Android 12--14 (`POST_NOTIFICATIONS`, `SCHEDULE_EXACT_ALARM`, `USE_FULL_SCREEN_INTENT`, and battery optimization).
 
 ---
@@ -75,7 +77,7 @@ flowchart TD
 | Layer | Version / Specification |
 | --- | --- |
 | **Application ID** | `com.example.simplealarm` |
-| **Version** | `2.0.0` (`versionCode = 2`) |
+| **Version** | `2.1.0` (`versionCode = 3`) |
 | **Android SDK** | `minSdk = 26` (Android 8.0), `compileSdk = 34`, `targetSdk = 34` (Android 14) |
 | **Language** | Kotlin `2.0.21` (JVM target `17`) |
 | **Android Gradle Plugin** | `8.7.2` |

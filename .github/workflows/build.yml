@@ -137,6 +137,7 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           import os
+          import textwrap
           from pathlib import Path
 
           tag = os.environ["TAG_NAME"]
@@ -146,7 +147,8 @@ jobs:
           apk_sha256 = os.environ["APK_SHA256"]
           signing_mode = os.environ["SIGNING_MODE"]
 
-          notes = f"""## Simple Multi Alarm {tag}
+          notes = textwrap.dedent(f"""\
+          ## Simple Multi Alarm {tag}
 
           R8-optimized, resource-shrunk release build of **Simple Multi Alarm** (*Alarm Sekuensial*) for Android 8.0+ (API 26--34).
 
@@ -158,14 +160,14 @@ jobs:
           | **Optimization** | R8 Full Mode (`isMinifyEnabled = true`, `isShrinkResources = true`, Kotlin metadata & coroutine debug probes stripped) |
           | **Android Support** | Android 8.0 (API 26) to Android 14 (API 34) |
           | **Signing** | {signing_mode} |
-          | **Unit Tests** | `testDebugUnitTest` passed (13 JUnit4 tests) |
+          | **Unit Tests** | `testDebugUnitTest` passed (16 JUnit4 tests) |
           | **SHA-256** | `{apk_sha256}` |
 
           ### Highlights
-          - **Sequential Burst Scheduling (1--15x)**: Schedule 1 to 15 back-to-back alarms with 1--15 minute intervals, collision-free `PendingIntent` isolation (up to 20 concurrent sequences / 300 slots), and exact midnight/leap-year rollover math.
-          - **Doze & Direct Boot Resilience**: Schedules via `AlarmManager.setAlarmClock()`, persists state in Device Protected Storage (`directBootAware="true"`), and auto-recovers across reboot, app update, timezone changes, and exact-alarm permission changes.
-          - **Fail-Safe Audio & Lockscreen UX**: Non-blocking `MediaPlayer.prepareAsync()` with 2.5s watchdog, crescendo ramp (20% -> 100%), automatic synthesized **880 Hz + 1760 Hz** `AudioTrack` fallback, Android 14 broadcast-routed notification actions, and anti-accidental-tap hold-to-dismiss controls (1.2s single ring / 2.0s cancel remaining).
-          - **High-Efficiency Compose Runtime**: R8 bytecode optimization + draw/graphicsLayer-deferred animations (zero idle recompositions on active timelines, status indicators, and ringing animations).
+          - **Custom Music & System Ringtone Picker**: Pick any local audio track (MP3, M4A, OGG, WAV, FLAC via Android SAF -- no storage permission prompt) or system ringtone, cached safely in Direct-Boot storage with an instant `Uji Suara` preview button.
+          - **Maximum Loudness Engine (+12 dB)**: Default-on max volume mode raises `STREAM_ALARM` to hardware max (auto-restored on stop), starts immediately at 100% gain, and attaches Android's native `LoudnessEnhancer` (`+1200 mB` / `+12 dB`) with optional toggle back to gradual crescendo.
+          - **Smart +5m Default & Infinite Circular Time Wheel**: Opens pre-set to current device time + 5 minutes, with wrap-around hour (`00 <-> 23`) and minute (`00 <-> 59`) wheels that never hit a dead end.
+          - **Sequential Burst Scheduling & Doze/Direct-Boot Resilience**: 1--15 back-to-back alarms via `AlarmManager.setAlarmClock()`, `directBootAware="true"`, anti-accidental-tap lockscreen hold-to-dismiss (1.2s / 2.0s), and zero-recomposition draw-deferred Compose animations.
 
           ### Installation & Verification
           1. Download `{apk_name}` (and optionally `SHA256SUMS.txt`) from **Assets** below.
@@ -177,8 +179,8 @@ jobs:
           4. On first launch, grant **Notifications**, **Alarms & Reminders**, **Full-Screen Notifications** (Android 14+), and set Battery to **Unrestricted / No restrictions** for aggressive OEMs (Xiaomi HyperOS/MIUI, Samsung One UI, OPPO/Realme/Vivo).
 
           > **Signing Note:** When built without repository Play Store signing secrets (`ANDROID_KEYSTORE_*`), this release APK is R8-optimized and signed with an ephemeral debug keystore for direct sideloading. If you previously installed an APK signed with a different key, uninstall the old build first before installing this release.
-          """
-          Path("dist/release_notes.md").write_text(notes.strip() + "\n", encoding="utf-8")
+          """).strip() + "\n"
+          Path("dist/release_notes.md").write_text(notes, encoding="utf-8")
           PY
 
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
