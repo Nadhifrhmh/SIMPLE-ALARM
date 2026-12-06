@@ -1140,13 +1140,6 @@ fun HoldToConfirmBar(
     var isHolding by remember { mutableStateOf(false) }
     val progress = remember { Animatable(0f) }
 
-    LaunchedEffect(earlyReleaseHint) {
-        if (earlyReleaseHint) {
-            delay(2500L)
-            earlyReleaseHint = false
-        }
-    }
-
     LaunchedEffect(isHolding) {
         if (isHolding) {
             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
