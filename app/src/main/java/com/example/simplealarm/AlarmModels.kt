@@ -30,6 +30,20 @@ data class ActiveRingState(
     val startedAtMillis: Long
 )
 
+enum class AlarmSoundSource {
+    SYSTEM_DEFAULT,
+    SYSTEM_RINGTONE,
+    LOCAL_AUDIO
+}
+
+data class AlarmSoundConfig(
+    val source: AlarmSoundSource = AlarmSoundSource.SYSTEM_DEFAULT,
+    val uriString: String = "",
+    val localFilePath: String = "",
+    val displayName: String = "Nada Alarm Default",
+    val maxVolumeBoost: Boolean = true
+)
+
 object AlarmLimits {
     const val MIN_REPETITIONS = 1
     const val MAX_REPETITIONS = 15
@@ -38,6 +52,9 @@ object AlarmLimits {
     const val MAX_LABEL_LENGTH = 48
     const val MAX_ACTIVE_SEQUENCES = 20
     const val AUTO_STOP_RING_MILLIS = 180_000L
+    const val DEFAULT_START_LEAD_MINUTES = 5
+    const val MAX_CUSTOM_AUDIO_COPY_BYTES = 25L * 1024L * 1024L
+    const val MAX_LOUDNESS_GAIN_MB = 1200
     val INTERVAL_PRESETS = listOf(1, 2, 3, 5)
 }
 
@@ -174,6 +191,39 @@ object AlarmCalculator {
         val total = (clampHour(hour) * 60) + clampMinute(minute) + deltaMinutes
         val wrapped = ((total % 1440) + 1440) % 1440
         return (wrapped / 60) to (wrapped % 60)
+    }
+
+    fun defaultStartTime(
+        nowMillis: Long,
+        leadMinutes: Int = AlarmLimits.DEFAULT_START_LEAD_MINUTES,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Pair<Int, Int> {
+        val calendar = Calendar.getInstance(timeZone).apply {
+            timeInMillis = nowMillis
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            add(Calendar.MINUTE, leadMinutes)
+        }
+        return calendar.get(Calendar.HOUR_OF_DAY) to calendar.get(Calendar.MINUTE)
+    }
+
+    const val WHEEL_REPEAT_CYCLES = 400
+
+    fun circularWheelTotalItems(size: Int): Int {
+        if (size <= 0) return 0
+        return size * WHEEL_REPEAT_CYCLES
+    }
+
+    fun circularWheelInitialIndex(size: Int, selectedOffset: Int): Int {
+        if (size <= 0) return 0
+        val safeOffset = ((selectedOffset % size) + size) % size
+        val midCycle = WHEEL_REPEAT_CYCLES / 2
+        return (midCycle * size) + safeOffset
+    }
+
+    fun circularWheelValueIndex(virtualIndex: Int, size: Int): Int {
+        if (size <= 0) return 0
+        return ((virtualIndex % size) + size) % size
     }
 }
 

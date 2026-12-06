@@ -1,10 +1,16 @@
 package com.example.simplealarm
 
 import android.Manifest
+import android.app.Activity
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.RingtoneManager
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -84,20 +90,178 @@ import com.example.simplealarm.ui.components.VernierRepetitionRail
 import com.example.simplealarm.ui.components.WheelTimePickerDialog
 import com.example.simplealarm.ui.theme.LocalChronoPalette
 import com.example.simplealarm.ui.theme.SimpleAlarmTheme
+import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         AlarmStore.loadAll(this)
+        AlarmAudioStore.load(this)
         setContent {
             SimpleAlarmTheme {
                 AlarmSetupScreen()
             }
         }
+    }
+}
+
+private class SoundPreviewPlayer {
+    private var mediaPlayer: MediaPlayer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var previousAlarmVolume: Int = -1
+    private var forcedMaxVolume: Int = -1
+    private var generation: Int = 0
+
+    fun start(
+        context: Context,
+        config: AlarmSoundConfig,
+        onFinished: () -> Unit
+    ): Boolean {
+        stop(context)
+        val appContext = context.applicationContext
+        val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        generation += 1
+        val currentGen = generation
+
+        if (config.maxVolumeBoost && audioManager != null) {
+            runCatching {
+                val cur = audioManager.getStreamVolume(AudioManager.STREAM_ALARM)
+                val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+                if (max > 0) {
+                    previousAlarmVolume = cur
+                    if (cur < max) {
+                        audioManager.setStreamVolume(AudioManager.STREAM_ALARM, max, 0)
+                    }
+                    forcedMaxVolume = max
+                }
+            }
+        }
+
+        val player = MediaPlayer()
+        mediaPlayer = player
+        val launched = runCatching {
+            val isMusic = config.source == AlarmSoundSource.LOCAL_AUDIO
+            val configured = configureSource(appContext, player, config)
+            if (!configured) error("No playable audio source")
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(
+                        if (isMusic) AudioAttributes.CONTENT_TYPE_MUSIC else AudioAttributes.CONTENT_TYPE_SONIFICATION
+                    )
+                    .build()
+            )
+            player.isLooping = false
+            player.setVolume(1.0f, 1.0f)
+            player.setOnPreparedListener { mp ->
+                if (currentGen != generation || mp !== mediaPlayer) {
+                    runCatching { mp.release() }
+                    return@setOnPreparedListener
+                }
+                if (config.maxVolumeBoost && mp.audioSessionId > 0) {
+                    runCatching {
+                        loudnessEnhancer = LoudnessEnhancer(mp.audioSessionId).apply {
+                            setTargetGain(AlarmLimits.MAX_LOUDNESS_GAIN_MB)
+                            setEnabled(true)
+                        }
+                    }
+                }
+                val started = runCatching { mp.start() }.isSuccess
+                if (!started) {
+                    stop(appContext)
+                    onFinished()
+                }
+            }
+            player.setOnCompletionListener {
+                if (currentGen == generation) {
+                    stop(appContext)
+                    onFinished()
+                }
+            }
+            player.setOnErrorListener { _, _, _ ->
+                if (currentGen == generation) {
+                    stop(appContext)
+                    onFinished()
+                }
+                true
+            }
+            player.prepareAsync()
+        }.isSuccess
+
+        if (launched) {
+            return true
+        }
+        if (mediaPlayer === player) {
+            mediaPlayer = null
+        }
+        runCatching { player.release() }
+        stop(appContext)
+        return false
+    }
+
+    fun stop(context: Context) {
+        generation += 1
+        loudnessEnhancer?.let { enhancer ->
+            runCatching { enhancer.setEnabled(false) }
+            runCatching { enhancer.release() }
+        }
+        loudnessEnhancer = null
+
+        mediaPlayer?.let { mp ->
+            runCatching { if (mp.isPlaying) mp.stop() }
+            runCatching { mp.release() }
+        }
+        mediaPlayer = null
+
+        val saved = previousAlarmVolume
+        val forced = forcedMaxVolume
+        previousAlarmVolume = -1
+        forcedMaxVolume = -1
+        if (saved >= 0 && forced > 0) {
+            val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            runCatching {
+                if (audioManager != null && audioManager.getStreamVolume(AudioManager.STREAM_ALARM) == forced && saved != forced) {
+                    audioManager.setStreamVolume(AudioManager.STREAM_ALARM, saved, 0)
+                }
+            }
+        }
+    }
+
+    private fun configureSource(context: Context, player: MediaPlayer, config: AlarmSoundConfig): Boolean {
+        if (config.source == AlarmSoundSource.LOCAL_AUDIO && config.localFilePath.isNotBlank()) {
+            val file = File(config.localFilePath)
+            if (file.isFile && file.canRead() && file.length() > 0L) {
+                if (runCatching { player.setDataSource(file.absolutePath) }.isSuccess) {
+                    return true
+                }
+                runCatching { player.reset() }
+            }
+        }
+        if (config.source != AlarmSoundSource.SYSTEM_DEFAULT && config.uriString.isNotBlank()) {
+            val uri = runCatching { Uri.parse(config.uriString) }.getOrNull()
+            if (uri != null && runCatching { player.setDataSource(context, uri) }.isSuccess) {
+                return true
+            }
+            runCatching { player.reset() }
+        }
+        val defaults = listOfNotNull(
+            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM),
+            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        )
+        for (uri in defaults) {
+            if (runCatching { player.setDataSource(context, uri) }.isSuccess) {
+                return true
+            }
+            runCatching { player.reset() }
+        }
+        return false
     }
 }
 
@@ -146,17 +310,25 @@ fun AlarmSetupScreen() {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var selectedHour by rememberSaveable { mutableIntStateOf(5) }
-    var selectedMinute by rememberSaveable { mutableIntStateOf(0) }
+    val initialTime = remember {
+        AlarmCalculator.defaultStartTime(System.currentTimeMillis())
+    }
+    var selectedHour by rememberSaveable { mutableIntStateOf(initialTime.first) }
+    var selectedMinute by rememberSaveable { mutableIntStateOf(initialTime.second) }
+    var userEditedTime by rememberSaveable { mutableStateOf(false) }
     var repetitions by rememberSaveable { mutableIntStateOf(5) }
     var intervalMinutes by rememberSaveable { mutableIntStateOf(1) }
     var alarmLabel by rememberSaveable { mutableStateOf("") }
     var showTimePicker by remember { mutableStateOf(false) }
+    var isPreviewPlaying by remember { mutableStateOf(false) }
+    var isImportingAudio by remember { mutableStateOf(false) }
 
+    val previewPlayer = remember { SoundPreviewPlayer() }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var readiness by remember { mutableStateOf(queryReadiness(context)) }
     val activeSequences by AlarmStore.sequences.collectAsState()
     val activeRing by AlarmRuntimeState.activeRing.collectAsState()
+    val soundConfig by AlarmAudioStore.config.collectAsState()
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -164,17 +336,82 @@ fun AlarmSetupScreen() {
         readiness = queryReadiness(context)
     }
 
-    // Refresh permissions and active alarms whenever returning from system settings.
+    val musicPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        previewPlayer.stop(context)
+        isPreviewPlaying = false
+        isImportingAudio = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                AlarmAudioStore.importLocalAudio(context, uri)
+            }
+            isImportingAudio = false
+            result.onSuccess { updated ->
+                snackbarHostState.showSnackbar("Musik alarm disetel: ${updated.displayName}")
+            }.onFailure {
+                snackbarHostState.showSnackbar("Gagal membaca file audio. Pilih file MP3/M4A/OGG/WAV lokal.")
+            }
+        }
+    }
+
+    val ringtonePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val data = result.data ?: return@rememberLauncherForActivityResult
+        val pickedUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+        }
+        previewPlayer.stop(context)
+        isPreviewPlaying = false
+        val updated = AlarmAudioStore.saveSystemRingtone(context, pickedUri)
+        scope.launch {
+            snackbarHostState.showSnackbar("Nada sistem disetel: ${updated.displayName}")
+        }
+    }
+
+    // Auto-stop sound preview after 10 seconds so it never plays indefinitely.
+    LaunchedEffect(isPreviewPlaying) {
+        if (isPreviewPlaying) {
+            delay(10_000L)
+            previewPlayer.stop(context)
+            isPreviewPlaying = false
+        }
+    }
+
+    // Refresh permissions, sound config, and active alarms whenever returning from system settings.
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                readiness = queryReadiness(context)
-                AlarmStore.loadAll(context)
-                nowMillis = System.currentTimeMillis()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    readiness = queryReadiness(context)
+                    AlarmStore.loadAll(context)
+                    AlarmAudioStore.load(context)
+                    val freshNow = System.currentTimeMillis()
+                    nowMillis = freshNow
+                    if (!userEditedTime) {
+                        val autoTime = AlarmCalculator.defaultStartTime(freshNow)
+                        selectedHour = autoTime.first
+                        selectedMinute = autoTime.second
+                    }
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    previewPlayer.stop(context)
+                    isPreviewPlaying = false
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            previewPlayer.stop(context)
+        }
     }
 
     // Minute-aligned wall-clock ticker avoids 60x/min redundant recompositions while staying exact.
@@ -448,6 +685,7 @@ fun AlarmSetupScreen() {
                                     val shifted = AlarmCalculator.shiftTime(selectedHour, selectedMinute, -15)
                                     selectedHour = shifted.first
                                     selectedMinute = shifted.second
+                                    userEditedTime = true
                                 },
                                 modifier = Modifier.weight(1f)
                             )
@@ -457,6 +695,7 @@ fun AlarmSetupScreen() {
                                     val shifted = AlarmCalculator.shiftTime(selectedHour, selectedMinute, -1)
                                     selectedHour = shifted.first
                                     selectedMinute = shifted.second
+                                    userEditedTime = true
                                 },
                                 modifier = Modifier.weight(1f)
                             )
@@ -466,6 +705,7 @@ fun AlarmSetupScreen() {
                                     val shifted = AlarmCalculator.shiftTime(selectedHour, selectedMinute, 1)
                                     selectedHour = shifted.first
                                     selectedMinute = shifted.second
+                                    userEditedTime = true
                                 },
                                 modifier = Modifier.weight(1f)
                             )
@@ -475,6 +715,7 @@ fun AlarmSetupScreen() {
                                     val shifted = AlarmCalculator.shiftTime(selectedHour, selectedMinute, 15)
                                     selectedHour = shifted.first
                                     selectedMinute = shifted.second
+                                    userEditedTime = true
                                 },
                                 modifier = Modifier.weight(1f)
                             )
@@ -598,6 +839,176 @@ fun AlarmSetupScreen() {
                 }
             }
 
+            // Sound & Max Loudness Panel
+            item(key = "sound_panel") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(22.dp),
+                    color = palette.panel,
+                    border = BorderStroke(1.dp, palette.hairline)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "NADA & VOLUME ALARM",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.inkMuted
+                            )
+                            val sourceBadge = when (soundConfig.source) {
+                                AlarmSoundSource.LOCAL_AUDIO -> "MUSIK LOKAL"
+                                AlarmSoundSource.SYSTEM_RINGTONE -> "NADA SISTEM"
+                                AlarmSoundSource.SYSTEM_DEFAULT -> "DEFAULT"
+                            }
+                            Text(
+                                text = if (isImportingAudio) "MEMUAT..." else sourceBadge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.accent,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.recessed)
+                                .padding(horizontal = 14.dp, vertical = 11.dp)
+                        ) {
+                            Text(
+                                text = soundConfig.displayName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.inkPrimary,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TactileChipButton(
+                                label = "Pilih Musik",
+                                selected = soundConfig.source == AlarmSoundSource.LOCAL_AUDIO,
+                                onClick = {
+                                    runCatching {
+                                        musicPickerLauncher.launch(arrayOf("audio/*"))
+                                    }.onFailure {
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Pemilih file audio tidak tersedia di perangkat ini.")
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            TactileChipButton(
+                                label = "Nada Sistem",
+                                selected = soundConfig.source == AlarmSoundSource.SYSTEM_RINGTONE,
+                                onClick = {
+                                    val existingUri = soundConfig.uriString
+                                        .takeIf { it.isNotBlank() && soundConfig.source == AlarmSoundSource.SYSTEM_RINGTONE }
+                                        ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                                        ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                                    val pickerIntent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                                        putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALL)
+                                        putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Pilih Nada Alarm")
+                                        putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                                        putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                                        putExtra(
+                                            RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI,
+                                            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                                        )
+                                        putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existingUri)
+                                    }
+                                    runCatching {
+                                        ringtonePickerLauncher.launch(pickerIntent)
+                                    }.onFailure {
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Pemilih nada sistem tidak tersedia.")
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TactileChipButton(
+                                label = if (soundConfig.maxVolumeBoost) "Maksimal +12dB" else "Volume Normal",
+                                selected = soundConfig.maxVolumeBoost,
+                                onClick = {
+                                    val next = !soundConfig.maxVolumeBoost
+                                    AlarmAudioStore.setMaxVolumeBoost(context, next)
+                                    if (isPreviewPlaying) {
+                                        previewPlayer.stop(context)
+                                        isPreviewPlaying = false
+                                    }
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            if (next) {
+                                                "Mode suara sangat maksimal (100% +12dB) aktif."
+                                            } else {
+                                                "Mode volume normal bertahap aktif."
+                                            }
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.weight(1.35f)
+                            )
+                            TactileChipButton(
+                                label = if (isPreviewPlaying) "Stop Uji" else "Uji Suara",
+                                selected = isPreviewPlaying,
+                                onClick = {
+                                    if (isPreviewPlaying) {
+                                        previewPlayer.stop(context)
+                                        isPreviewPlaying = false
+                                    } else {
+                                        val started = previewPlayer.start(context, soundConfig) {
+                                            isPreviewPlaying = false
+                                        }
+                                        isPreviewPlaying = started
+                                        if (!started) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Tidak dapat memutar pratinjau audio.")
+                                            }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (soundConfig.source != AlarmSoundSource.SYSTEM_DEFAULT) {
+                                TactileChipButton(
+                                    label = "Default",
+                                    selected = false,
+                                    onClick = {
+                                        previewPlayer.stop(context)
+                                        isPreviewPlaying = false
+                                        AlarmAudioStore.resetToSystemDefault(context)
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Kembali ke nada alarm default.")
+                                        }
+                                    },
+                                    modifier = Modifier.weight(0.85f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Primary Arm Action
             item(key = "arm_button") {
                 PrimaryActionButton(
@@ -608,6 +1019,8 @@ fun AlarmSetupScreen() {
                         "$repetitions alarm: $startFormatted s.d $endFormatted (tiap $intervalMinutes mnt)"
                     },
                     onClick = {
+                        previewPlayer.stop(context)
+                        isPreviewPlaying = false
                         if (!AlarmScheduler.canScheduleExact(context) &&
                             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                         ) {
@@ -721,6 +1134,7 @@ fun AlarmSetupScreen() {
             onConfirm = { h, m ->
                 selectedHour = h
                 selectedMinute = m
+                userEditedTime = true
                 showTimePicker = false
             }
         )

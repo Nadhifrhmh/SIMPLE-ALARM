@@ -15,6 +15,7 @@ import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.media.RingtoneManager
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -26,12 +27,14 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import java.io.File
 import kotlin.math.PI
 import kotlin.math.sin
 
 class AlarmService : Service() {
 
     private var mediaPlayer: MediaPlayer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
     @Volatile
     private var fallbackTrack: AudioTrack? = null
     private var fallbackThread: Thread? = null
@@ -43,6 +46,14 @@ class AlarmService : Service() {
     private var vibrator: Vibrator? = null
     private var audioManager: AudioManager? = null
     private var audioFocusRequest: AudioFocusRequest? = null
+    private var currentSoundConfig: AlarmSoundConfig = AlarmSoundConfig()
+    private var previousAlarmVolume: Int = -1
+    private var forcedMaxAlarmVolume: Int = -1
+
+    private sealed class AudioCandidate {
+        data class LocalFile(val path: String) : AudioCandidate()
+        data class ContentUri(val uri: Uri, val isMusic: Boolean = false) : AudioCandidate()
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var crescendoStep: Int = 0
@@ -218,18 +229,79 @@ class AlarmService : Service() {
     }
 
     private fun startAudioAndVibration() {
+        currentSoundConfig = AlarmAudioStore.load(applicationContext)
         requestAlarmAudioFocus()
+        if (currentSoundConfig.maxVolumeBoost) {
+            boostAlarmStreamToMax()
+        }
         if (mediaPlayer == null && !fallbackRunning) {
-            startSystemAlarmToneAsync()
+            startAlarmToneAsync()
         }
         startAlarmVibration()
     }
 
-    private fun buildAlarmAudioAttributes(): AudioAttributes {
+    private fun buildAlarmAudioAttributes(isMusic: Boolean = false): AudioAttributes {
+        val contentType = if (isMusic) {
+            AudioAttributes.CONTENT_TYPE_MUSIC
+        } else {
+            AudioAttributes.CONTENT_TYPE_SONIFICATION
+        }
         return AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ALARM)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .setContentType(contentType)
             .build()
+    }
+
+    private fun boostAlarmStreamToMax() {
+        val manager = audioManager ?: return
+        runCatching {
+            val current = manager.getStreamVolume(AudioManager.STREAM_ALARM)
+            val maxVol = manager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+            if (maxVol > 0) {
+                if (previousAlarmVolume < 0) {
+                    previousAlarmVolume = current
+                }
+                if (current < maxVol) {
+                    manager.setStreamVolume(AudioManager.STREAM_ALARM, maxVol, 0)
+                }
+                forcedMaxAlarmVolume = maxVol
+            }
+        }
+    }
+
+    private fun restoreAlarmStreamVolume() {
+        val manager = audioManager ?: return
+        val saved = previousAlarmVolume
+        val forced = forcedMaxAlarmVolume
+        previousAlarmVolume = -1
+        forcedMaxAlarmVolume = -1
+        if (saved >= 0 && forced > 0) {
+            runCatching {
+                val nowVol = manager.getStreamVolume(AudioManager.STREAM_ALARM)
+                if (nowVol == forced && saved != forced) {
+                    manager.setStreamVolume(AudioManager.STREAM_ALARM, saved, 0)
+                }
+            }
+        }
+    }
+
+    private fun attachLoudnessBoost(audioSessionId: Int) {
+        releaseLoudnessEnhancer()
+        if (!currentSoundConfig.maxVolumeBoost || audioSessionId <= 0) return
+        runCatching {
+            val enhancer = LoudnessEnhancer(audioSessionId)
+            enhancer.setTargetGain(AlarmLimits.MAX_LOUDNESS_GAIN_MB)
+            enhancer.setEnabled(true)
+            loudnessEnhancer = enhancer
+        }
+    }
+
+    private fun releaseLoudnessEnhancer() {
+        loudnessEnhancer?.let { enhancer ->
+            runCatching { enhancer.setEnabled(false) }
+            runCatching { enhancer.release() }
+        }
+        loudnessEnhancer = null
     }
 
     private fun requestAlarmAudioFocus() {
@@ -253,12 +325,44 @@ class AlarmService : Service() {
         runCatching { manager.abandonAudioFocusRequest(req) }
     }
 
-    private fun startSystemAlarmToneAsync() {
-        val candidates: List<Uri> = listOfNotNull(
+    private fun buildAudioCandidates(config: AlarmSoundConfig): List<AudioCandidate> {
+        val list = ArrayList<AudioCandidate>(5)
+        val seenUris = HashSet<String>()
+
+        if (config.source == AlarmSoundSource.LOCAL_AUDIO && config.localFilePath.isNotBlank()) {
+            val file = File(config.localFilePath)
+            if (file.isFile && file.canRead() && file.length() > 0L) {
+                list.add(AudioCandidate.LocalFile(file.absolutePath))
+            }
+        }
+        if (config.source != AlarmSoundSource.SYSTEM_DEFAULT && config.uriString.isNotBlank()) {
+            runCatching { Uri.parse(config.uriString) }.getOrNull()?.let { parsed ->
+                if (seenUris.add(parsed.toString())) {
+                    list.add(
+                        AudioCandidate.ContentUri(
+                            uri = parsed,
+                            isMusic = config.source == AlarmSoundSource.LOCAL_AUDIO
+                        )
+                    )
+                }
+            }
+        }
+
+        val systemDefaults = listOfNotNull(
             RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM),
             RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
             RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         )
+        for (uri in systemDefaults) {
+            if (seenUris.add(uri.toString())) {
+                list.add(AudioCandidate.ContentUri(uri = uri, isMusic = false))
+            }
+        }
+        return list
+    }
+
+    private fun startAlarmToneAsync() {
+        val candidates = buildAudioCandidates(currentSoundConfig)
         if (candidates.isEmpty()) {
             startSynthesizedFallbackTone()
             return
@@ -272,7 +376,7 @@ class AlarmService : Service() {
         tryPrepareCandidate(candidates, 0, generation)
     }
 
-    private fun tryPrepareCandidate(candidates: List<Uri>, index: Int, generation: Int) {
+    private fun tryPrepareCandidate(candidates: List<AudioCandidate>, index: Int, generation: Int) {
         if (generation != audioGeneration) return
         if (index >= candidates.size) {
             mainHandler.removeCallbacks(prepareWatchdogRunnable)
@@ -280,27 +384,39 @@ class AlarmService : Service() {
             return
         }
 
-        val uri = candidates[index]
+        val candidate = candidates[index]
         val player = MediaPlayer()
         mediaPlayer = player
+        val instantMax = currentSoundConfig.maxVolumeBoost
+        val isMusic = when (candidate) {
+            is AudioCandidate.LocalFile -> true
+            is AudioCandidate.ContentUri -> candidate.isMusic
+        }
 
         val launched = runCatching {
-            player.setDataSource(applicationContext, uri)
-            player.setAudioAttributes(buildAlarmAudioAttributes())
+            when (candidate) {
+                is AudioCandidate.LocalFile -> player.setDataSource(candidate.path)
+                is AudioCandidate.ContentUri -> player.setDataSource(applicationContext, candidate.uri)
+            }
+            player.setAudioAttributes(buildAlarmAudioAttributes(isMusic = isMusic))
             player.isLooping = true
-            player.setVolume(CRESCENDO_MIN_VOLUME, CRESCENDO_MIN_VOLUME)
+            val initialVol = if (instantMax) 1.0f else CRESCENDO_MIN_VOLUME
+            player.setVolume(initialVol, initialVol)
             player.setOnPreparedListener { mp ->
                 if (generation != audioGeneration || mp !== mediaPlayer) {
                     runCatching { mp.release() }
                     return@setOnPreparedListener
                 }
                 mainHandler.removeCallbacks(prepareWatchdogRunnable)
+                attachLoudnessBoost(mp.audioSessionId)
                 val started = runCatching { mp.start() }.isSuccess
                 if (started) {
                     audioStartedForGeneration = true
-                    crescendoStep = 0
                     mainHandler.removeCallbacks(crescendoRunnable)
-                    mainHandler.postDelayed(crescendoRunnable, CRESCENDO_STEP_MS)
+                    if (!instantMax) {
+                        crescendoStep = 0
+                        mainHandler.postDelayed(crescendoRunnable, CRESCENDO_STEP_MS)
+                    }
                 } else {
                     releaseMediaPlayerOnly()
                     tryPrepareCandidate(candidates, index + 1, generation)
@@ -310,6 +426,7 @@ class AlarmService : Service() {
                 runCatching { mp.release() }
                 if (mp === mediaPlayer) {
                     mediaPlayer = null
+                    releaseLoudnessEnhancer()
                 }
                 if (generation == audioGeneration) {
                     tryPrepareCandidate(candidates, index + 1, generation)
@@ -329,6 +446,7 @@ class AlarmService : Service() {
     }
 
     private fun releaseMediaPlayerOnly() {
+        releaseLoudnessEnhancer()
         mediaPlayer?.let { mp ->
             runCatching { if (mp.isPlaying) mp.stop() }
             runCatching { mp.release() }
@@ -358,7 +476,8 @@ class AlarmService : Service() {
                         else -> 1.0
                     }
                     val angle = 2.0 * PI * freqHz * i / sampleRate
-                    val sample = (sin(angle) * 0.65 + sin(angle * 2.0) * 0.20) * env
+                    val sample = ((sin(angle) * 0.78 + sin(angle * 2.0) * 0.20) * env)
+                        .coerceIn(-0.98, 0.98)
                     buffer[offset + i] = (sample * Short.MAX_VALUE).toInt().toShort()
                 }
                 offset += beepSamples + gapSamples
@@ -391,12 +510,26 @@ class AlarmService : Service() {
             }
 
             fallbackTrack = track
+            val trackEnhancer = if (currentSoundConfig.maxVolumeBoost && track.audioSessionId > 0) {
+                runCatching {
+                    LoudnessEnhancer(track.audioSessionId).apply {
+                        setTargetGain(AlarmLimits.MAX_LOUDNESS_GAIN_MB)
+                        setEnabled(true)
+                    }
+                }.getOrNull()
+            } else {
+                null
+            }
             runCatching { track.play() }
             while (fallbackRunning) {
                 val written = runCatching {
                     track.write(buffer, 0, buffer.size)
                 }.getOrDefault(-1)
                 if (written < 0) break
+            }
+            trackEnhancer?.let { enhancer ->
+                runCatching { enhancer.setEnabled(false) }
+                runCatching { enhancer.release() }
             }
             runCatching {
                 track.stop()
@@ -469,6 +602,7 @@ class AlarmService : Service() {
         releaseMediaPlayerOnly()
 
         runCatching { vibrator?.cancel() }
+        restoreAlarmStreamVolume()
         abandonAlarmAudioFocus()
         isCleaningUp = false
     }
