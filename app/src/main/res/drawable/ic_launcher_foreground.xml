@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Horological outer bezel -->
+    <path
+        android:strokeColor="#F4F2EC"
+        android:strokeWidth="3.2"
+        android:pathData="M54,28 A26,26 0 1,0 54,80 A26,26 0 1,0 54,28" />
+    <!-- Top crown marker -->
+    <path
+        android:fillColor="#FF4D1A"
+        android:pathData="M51,21h6v4h-6z" />
+    <!-- Sequential pulse arc ticks on upper right quadrant -->
+    <path
+        android:strokeColor="#FF4D1A"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M67,33 L70,29 M75,41 L79,38 M79,52 L84,52" />
+    <!-- Clock hands (05:00 precision angle) -->
+    <path
+        android:strokeColor="#F4F2EC"
+        android:strokeWidth="3.4"
+        android:strokeLineCap="round"
+        android:pathData="M54,54 L54,37" />
+    <path
+        android:strokeColor="#FF4D1A"
+        android:strokeWidth="3.4"
+        android:strokeLineCap="round"
+        android:pathData="M54,54 L65,61" />
+    <!-- Center pivot -->
+    <path
+        android:fillColor="#F4F2EC"
+        android:pathData="M54,51 A3,3 0 1,0 54,57 A3,3 0 1,0 54,51" />
+</vector>

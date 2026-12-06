@@ -3,6 +3,8 @@ name: Build Android APK
 on:
   push:
     branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
   workflow_dispatch:
 
 jobs:
@@ -25,8 +27,8 @@ jobs:
           unzip -q gradle-8.10.2-bin.zip -d /opt
           echo "/opt/gradle-8.10.2/bin" >> $GITHUB_PATH
 
-      - name: Build APK with Gradle
-        run: gradle assembleDebug --stacktrace
+      - name: Run Unit Tests and Build Debug APK
+        run: gradle testDebugUnitTest assembleDebug --stacktrace
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
