@@ -1,10 +1,10 @@
 # Simple Multi Alarm
 
 [![Build Android APK](https://github.com/Nadhifrhmh/SIMPLE-ALARM/actions/workflows/build.yml/badge.svg)](https://github.com/Nadhifrhmh/SIMPLE-ALARM/actions/workflows/build.yml)
+[![Latest Release](https://img.shields.io/github/v/release/Nadhifrhmh/SIMPLE-ALARM?color=C84B31&label=Release)](https://github.com/Nadhifrhmh/SIMPLE-ALARM/releases/latest)
 ![Platform](https://img.shields.io/badge/Platform-Android%208.0%2B%20(API%2026--34)-1B5E20)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7F52FF)
 ![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-BOM%202024.09.03-4285F4)
-![Version](https://img.shields.io/badge/Version-2.0.0-C84B31)
 
 **Simple Multi Alarm** (*Alarm Sekuensial*) is a lightweight, zero-bloat Android alarm app built with Kotlin and Jetpack Compose for heavy sleepers who need deterministic back-to-back wake-up bursts instead of a single easily dismissed alarm.
 
@@ -82,8 +82,9 @@ flowchart TD
 | **Gradle** | `8.10.2` (JDK 17 Temurin) |
 | **UI Toolkit** | Jetpack Compose BOM `2024.09.03` (`ui`, `ui-graphics`, `foundation`, `animation`, `material3`) |
 | **AndroidX** | `activity-compose 1.9.0`, `lifecycle-runtime-compose 2.8.6`, `core-ktx 1.13.1` |
+| **Release Optimization** | R8 full-mode minification (`isMinifyEnabled = true`), resource shrinking (`isShrinkResources = true`), stripped Kotlin/coroutine debug metadata |
 | **Unit Testing** | JUnit 4 (`junit:4.13.2`) |
-| **CI Pipeline** | GitHub Actions (`ubuntu-latest`) running unit tests + Debug APK build + artifact upload |
+| **CI / CD Pipeline** | GitHub Actions (`ubuntu-latest`) running unit tests, `assembleRelease`, `apksigner` verification, SHA-256 generation, and automated GitHub Releases on `v*` tags |
 
 ---
 
@@ -93,9 +94,10 @@ flowchart TD
 SIMPLE-ALARM/
 |-- .github/
 |   `-- workflows/
-|       `-- build.yml                                 # CI: JDK 17 + Gradle 8.10.2 + testDebugUnitTest + assembleDebug
+|       `-- build.yml                                 # CI/CD: JDK 17 + Gradle 8.10.2 + tests + R8 Release APK + GitHub Releases
 |-- app/
-|   |-- build.gradle.kts                              # App module config (SDK 26..34, Compose BOM 2024.09.03)
+|   |-- build.gradle.kts                              # App module config (SDK 26..34, R8 minify/shrink, Compose BOM 2024.09.03)
+|   |-- proguard-rules.pro                            # Minimal R8 rules preserving anonymized stacktrace line numbers
 |   `-- src/
 |       |-- main/
 |       |   |-- AndroidManifest.xml                   # Permissions, Direct Boot flags, FGS mediaPlayback, BootReceiver
@@ -139,13 +141,20 @@ SIMPLE-ALARM/
 
 ## Getting Started
 
-### Option A: Download Ready-to-Install APK (GitHub Actions)
-Every push to `main` automatically runs all unit tests and compiles a debug APK:
+### Option A: Download Optimized APK (GitHub Releases -- Recommended)
+Every tagged release (`v*`) publishes a verified, R8-minified, resource-shrunk APK with a `SHA256SUMS.txt` integrity file:
+1. Open the [**Latest Release**](https://github.com/Nadhifrhmh/SIMPLE-ALARM/releases/latest) page.
+2. Download `SimpleMultiAlarm-v2.0.0.apk` from the **Assets** section.
+3. Optional integrity check: `sha256sum -c SHA256SUMS.txt`.
+4. Install the APK on an Android 8.0+ device.
+
+### Option B: Download Latest CI Build (GitHub Actions)
+Every push to `main` automatically runs all unit tests and builds an R8 release APK:
 1. Open the [**Actions**](https://github.com/Nadhifrhmh/SIMPLE-ALARM/actions) tab in this repository.
 2. Select the latest green **Build Android APK** run.
-3. Download the **`SimpleAlarm-APK`** artifact, extract `app-debug.apk`, and install it on an Android 8.0+ device.
+3. Download the **`SimpleMultiAlarm-Release-APK`** artifact, extract the APK, and install it on an Android 8.0+ device.
 
-### Option B: Build & Test Locally
+### Option C: Build & Test Locally
 **Prerequisites:** JDK 17, Gradle 8.10.2 (or Android Studio Ladybug / Jellyfish+), and Android SDK Platform 34 (`ANDROID_HOME` configured).
 
 ```bash
@@ -153,11 +162,11 @@ Every push to `main` automatically runs all unit tests and compiles a debug APK:
 git clone https://github.com/Nadhifrhmh/SIMPLE-ALARM.git
 cd SIMPLE-ALARM
 
-# 2. Run unit tests and assemble the debug APK
-gradle testDebugUnitTest assembleDebug --stacktrace
+# 2. Run unit tests and assemble the R8-optimized release APK
+gradle testDebugUnitTest assembleRelease --stacktrace
 
 # 3. Install directly to a connected device via ADB
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
 ---
@@ -215,4 +224,4 @@ Executed automatically on every push and pull request via `gradle testDebugUnitT
 ## Current Scope & Notes
 - **Sequence capacity**: Up to 20 concurrent active sequences (max 15 slots each = 300 scheduled alarms) to stay well within Android's 500-alarm per-UID limit.
 - **Ringtone selection**: Automatically uses the device's default alarm sound with multi-tier fallback to a synthesized 880 Hz tone; per-alarm custom audio file picking is not currently included.
-- **CI build variant**: GitHub Actions produces a debug APK (`app-debug.apk`) for immediate sideloading and testing; production Play Store release signing requires configuring a local keystore.
+- **CI build signing**: Releases built without repository Play Store secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) are R8-minified/shrunk and signed with a debug keystore for immediate open-source sideloading. Configure those four GitHub Secrets to switch automatically to production Play Store signing without editing code.
