@@ -16,6 +16,43 @@ android {
         versionName = "2.0.0"
     }
 
+    signingConfigs {
+        val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+        if (!keystorePath.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            // shortcut: falls back to debug keystore for instant open-source sideloading; set ANDROID_KEYSTORE_* secrets for Play Store signing
+            signingConfig = signingConfigs.findByName("release")
+                ?: signingConfigs.getByName("debug")
+        }
+    }
+
+    packaging {
+        resources {
+            excludes += setOf(
+                "**/DebugProbesKt.bin",
+                "**/*.kotlin_builtins",
+                "**/*.kotlin_module",
+                "META-INF/{AL2.0,LGPL2.1}"
+            )
+        }
+    }
+
     buildFeatures {
         compose = true
     }

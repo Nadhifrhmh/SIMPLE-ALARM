@@ -63,6 +63,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -123,9 +124,9 @@ fun BreathingStatusDot(
         label = "statusDotColor"
     )
 
-    val pulseAlpha = if (active && !reducedMotion) {
+    val pulseAlphaState: State<Float>? = if (active && !reducedMotion) {
         val transition = rememberInfiniteTransition(label = "statusDotPulse")
-        val value by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0.25f,
             targetValue = 0.85f,
             animationSpec = infiniteRepeatable(
@@ -134,9 +135,8 @@ fun BreathingStatusDot(
             ),
             label = "statusPulseAlpha"
         )
-        value
     } else {
-        0.4f
+        null
     }
 
     Box(modifier = modifier.size(12.dp), contentAlignment = Alignment.Center) {
@@ -144,7 +144,7 @@ fun BreathingStatusDot(
             Box(
                 modifier = Modifier
                     .size(12.dp)
-                    .graphicsLayer { alpha = pulseAlpha }
+                    .graphicsLayer { alpha = pulseAlphaState?.value ?: 0.4f }
                     .clip(CircleShape)
                     .background(dotColor.copy(alpha = 0.35f))
             )
@@ -171,9 +171,9 @@ fun AnimatedTimeReadout(
     val formatted = AlarmCalculator.formatTime(hour, minute)
     val reducedMotion = LocalReducedMotion.current
 
-    val colonAlpha = if (pulseColon && !reducedMotion) {
+    val colonAlphaState: State<Float>? = if (pulseColon && !reducedMotion) {
         val transition = rememberInfiniteTransition(label = "colonTick")
-        val value by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 1f,
             targetValue = 0.3f,
             animationSpec = infiniteRepeatable(
@@ -182,9 +182,8 @@ fun AnimatedTimeReadout(
             ),
             label = "colonAlpha"
         )
-        value
     } else {
-        1f
+        null
     }
 
     Row(
@@ -202,7 +201,7 @@ fun AnimatedTimeReadout(
             modifier = Modifier
                 .padding(horizontal = 3.dp)
                 .offset(y = (-3).dp)
-                .graphicsLayer { alpha = colonAlpha }
+                .graphicsLayer { alpha = colonAlphaState?.value ?: 1f }
         )
         SplitRollDigit(digit = formatted[3], fontSize = fontSize, color = color)
         SplitRollDigit(digit = formatted[4], fontSize = fontSize, color = color)
@@ -572,9 +571,9 @@ fun SequencePulseTimeline(
         label = "timelineCount"
     )
 
-    val sweepPhase = if (!reducedMotion) {
+    val sweepPhaseState: State<Float>? = if (!reducedMotion) {
         val transition = rememberInfiniteTransition(label = "timelineSweep")
-        val value by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -583,9 +582,8 @@ fun SequencePulseTimeline(
             ),
             label = "sweepProgress"
         )
-        value
     } else {
-        -1f
+        null
     }
 
     Column(
@@ -624,6 +622,7 @@ fun SequencePulseTimeline(
             val maxSlots = AlarmLimits.MAX_REPETITIONS
             val gap = 4.dp.toPx()
             val barWidth = ((size.width - (gap * (maxSlots - 1))) / maxSlots).coerceAtLeast(3.dp.toPx())
+            val sweepPhase = sweepPhaseState?.value ?: -1f
             val activePosition = if (sweepPhase >= 0f) sweepPhase * (repetitions - 1).coerceAtLeast(1) else -10f
 
             for (i in 0 until maxSlots) {
@@ -951,6 +950,18 @@ fun HoldToConfirmRing(
     var isHolding by remember { mutableStateOf(false) }
     var earlyReleaseHint by remember { mutableStateOf(false) }
     val progress = remember { Animatable(0f) }
+    val progressPercent by remember {
+        derivedStateOf { (progress.value * 100f).roundToInt() }
+    }
+    val bezelUnitVectors = remember {
+        FloatArray(72).apply {
+            for (i in 0 until 36) {
+                val angleRad = (i * 10.0 - 90.0) * (PI / 180.0)
+                this[i * 2] = cos(angleRad).toFloat()
+                this[i * 2 + 1] = sin(angleRad).toFloat()
+            }
+        }
+    }
 
     val pressScale by animateFloatAsState(
         targetValue = if (isHolding) 0.94f else 1f,
@@ -1040,25 +1051,26 @@ fun HoldToConfirmRing(
                     center = center
                 )
 
-                // Subtle 36-tick chronometer bezel markings
+                // Subtle 36-tick chronometer bezel markings (precomputed unit vectors)
+                val currentProgress = progress.value
+                val majorInner = outerRadius - 14.dp.toPx()
+                val minorInner = outerRadius - 10.dp.toPx()
+                val tickOuter = outerRadius - 5.dp.toPx()
+                val majorStroke = 2.dp.toPx()
+                val minorStroke = 1.dp.toPx()
                 for (i in 0 until 36) {
-                    val angleRad = (i * 10.0 - 90.0) * (PI / 180.0)
-                    val tickInner = outerRadius - if (i % 3 == 0) 14.dp.toPx() else 10.dp.toPx()
-                    val tickOuter = outerRadius - 5.dp.toPx()
-                    val start = Offset(
-                        center.x + (cos(angleRad) * tickInner).toFloat(),
-                        center.y + (sin(angleRad) * tickInner).toFloat()
-                    )
-                    val end = Offset(
-                        center.x + (cos(angleRad) * tickOuter).toFloat(),
-                        center.y + (sin(angleRad) * tickOuter).toFloat()
-                    )
-                    val passed = (i / 36f) <= progress.value
+                    val isMajor = i % 3 == 0
+                    val tickInner = if (isMajor) majorInner else minorInner
+                    val cosA = bezelUnitVectors[i * 2]
+                    val sinA = bezelUnitVectors[i * 2 + 1]
+                    val start = Offset(center.x + cosA * tickInner, center.y + sinA * tickInner)
+                    val end = Offset(center.x + cosA * tickOuter, center.y + sinA * tickOuter)
+                    val passed = (i / 36f) <= currentProgress
                     drawLine(
-                        color = if (passed && progress.value > 0.01f) accentColor else palette.hairline,
+                        color = if (passed && currentProgress > 0.01f) accentColor else palette.hairline,
                         start = start,
                         end = end,
-                        strokeWidth = if (i % 3 == 0) 2.dp.toPx() else 1.dp.toPx(),
+                        strokeWidth = if (isMajor) majorStroke else minorStroke,
                         cap = StrokeCap.Round
                     )
                 }
@@ -1072,13 +1084,13 @@ fun HoldToConfirmRing(
                 )
 
                 // Active progress arc
-                if (progress.value > 0.005f) {
+                if (currentProgress > 0.005f) {
                     val topLeft = Offset(center.x - outerRadius, center.y - outerRadius)
                     val arcSize = Size(outerRadius * 2f, outerRadius * 2f)
                     drawArc(
                         color = accentColor,
                         startAngle = -90f,
-                        sweepAngle = 360f * progress.value,
+                        sweepAngle = 360f * currentProgress,
                         useCenter = false,
                         topLeft = topLeft,
                         size = arcSize,
@@ -1101,7 +1113,7 @@ fun HoldToConfirmRing(
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = if (isHolding) {
-                        "${(progress.value * 100).roundToInt()}%"
+                        "$progressPercent%"
                     } else {
                         subtitle
                     },
@@ -1139,6 +1151,9 @@ fun HoldToConfirmBar(
 
     var isHolding by remember { mutableStateOf(false) }
     val progress = remember { Animatable(0f) }
+    val progressPercent by remember {
+        derivedStateOf { (progress.value * 100f).roundToInt() }
+    }
 
     LaunchedEffect(isHolding) {
         if (isHolding) {
@@ -1185,7 +1200,7 @@ fun HoldToConfirmBar(
             }
         }
         Text(
-            text = if (isHolding) "$label (${(progress.value * 100).roundToInt()}%)" else label,
+            text = if (isHolding) "$label ($progressPercent%)" else label,
             style = MaterialTheme.typography.labelMedium,
             color = if (isHolding) palette.inkPrimary else palette.inkSecondary,
             fontWeight = FontWeight.SemiBold
@@ -1199,9 +1214,9 @@ fun AcousticPulseRings(
     ringColor: Color = LocalChronoPalette.current.accent
 ) {
     val reducedMotion = LocalReducedMotion.current
-    val phase = if (!reducedMotion) {
+    val phaseState: State<Float>? = if (!reducedMotion) {
         val transition = rememberInfiniteTransition(label = "acousticPulse")
-        val value by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -1210,12 +1225,12 @@ fun AcousticPulseRings(
             ),
             label = "acousticPhase"
         )
-        value
     } else {
-        0.35f
+        null
     }
 
     Canvas(modifier = modifier) {
+        val phase = phaseState?.value ?: 0.35f
         val center = Offset(size.width / 2f, size.height / 2f)
         val maxRadius = size.minDimension * 0.48f
         val minRadius = size.minDimension * 0.14f

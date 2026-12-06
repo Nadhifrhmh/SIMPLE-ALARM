@@ -132,6 +132,34 @@ fun isReducedMotionEnabled(context: Context): Boolean {
     }.getOrDefault(false)
 }
 
+private val DarkMaterialColorScheme = darkColorScheme(
+    primary = DarkChronoPalette.accent,
+    onPrimary = DarkChronoPalette.onAccent,
+    background = DarkChronoPalette.canvas,
+    onBackground = DarkChronoPalette.inkPrimary,
+    surface = DarkChronoPalette.panel,
+    onSurface = DarkChronoPalette.inkPrimary,
+    surfaceVariant = DarkChronoPalette.panelElevated,
+    onSurfaceVariant = DarkChronoPalette.inkSecondary,
+    outline = DarkChronoPalette.hairline,
+    error = DarkChronoPalette.accent,
+    onError = DarkChronoPalette.onAccent
+)
+
+private val LightMaterialColorScheme = lightColorScheme(
+    primary = LightChronoPalette.accent,
+    onPrimary = LightChronoPalette.onAccent,
+    background = LightChronoPalette.canvas,
+    onBackground = LightChronoPalette.inkPrimary,
+    surface = LightChronoPalette.panel,
+    onSurface = LightChronoPalette.inkPrimary,
+    surfaceVariant = LightChronoPalette.panelElevated,
+    onSurfaceVariant = LightChronoPalette.inkSecondary,
+    outline = LightChronoPalette.hairline,
+    error = LightChronoPalette.accent,
+    onError = LightChronoPalette.onAccent
+)
+
 @Composable
 fun SimpleAlarmTheme(
     forceDark: Boolean = false,
@@ -139,38 +167,9 @@ fun SimpleAlarmTheme(
 ) {
     val useDark = forceDark || isSystemInDarkTheme()
     val palette = if (useDark) DarkChronoPalette else LightChronoPalette
+    val colorScheme = if (useDark) DarkMaterialColorScheme else LightMaterialColorScheme
     val context = LocalContext.current
     val reducedMotion = remember(context) { isReducedMotionEnabled(context) }
-
-    val colorScheme = if (useDark) {
-        darkColorScheme(
-            primary = palette.accent,
-            onPrimary = palette.onAccent,
-            background = palette.canvas,
-            onBackground = palette.inkPrimary,
-            surface = palette.panel,
-            onSurface = palette.inkPrimary,
-            surfaceVariant = palette.panelElevated,
-            onSurfaceVariant = palette.inkSecondary,
-            outline = palette.hairline,
-            error = palette.accent,
-            onError = palette.onAccent
-        )
-    } else {
-        lightColorScheme(
-            primary = palette.accent,
-            onPrimary = palette.onAccent,
-            background = palette.canvas,
-            onBackground = palette.inkPrimary,
-            surface = palette.panel,
-            onSurface = palette.inkPrimary,
-            surfaceVariant = palette.panelElevated,
-            onSurfaceVariant = palette.inkSecondary,
-            outline = palette.hairline,
-            error = palette.accent,
-            onError = palette.onAccent
-        )
-    }
 
     CompositionLocalProvider(
         LocalChronoPalette provides palette,
